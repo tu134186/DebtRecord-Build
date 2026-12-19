@@ -1,0 +1,85 @@
+name: Build IPA from Zip
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'app.zip'
+      - '.github/workflows/build-from-zip.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check app.zip exists
+        run: test -f app.zip
+
+      - name: Extract zip and find project
+        run: |
+          rm -rf app
+          mkdir -p app
+          unzip -q app.zip -d app
+
+          # 自动查找 project.yml 所在目录（处理嵌套一层文件夹的情况）
+          PROJECT_DIR=$(find app -name "project.yml" -type f -exec dirname {} \; | head -1)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::project.yml not found in zip"
+            exit 1
+          fi
+
+          echo "Found project.yml in: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+          # 从 project.yml 读取项目名
+          PROJECT_NAME=$(grep -m1 '^name:' "$PROJECT_DIR/project.yml" | sed 's/^name:[[:space:]]*//')
+          echo "PROJECT_NAME=$PROJECT_NAME" >> $GITHUB_ENV
+          echo "Project name: $PROJECT_NAME"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: |
+          cd "$PROJECT_DIR"
+          xcodegen generate
+
+      - name: Build
+        run: |
+          cd "$PROJECT_DIR"
+          xcodebuild \
+            -project "${PROJECT_NAME}.xcodeproj" \
+            -scheme "$PROJECT_NAME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH="$PROJECT_DIR/build/Build/Products/Release-iphoneos/${PROJECT_NAME}.app"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::App not found at $APP_PATH"
+            ls -la "$PROJECT_DIR/build/Build/Products/"
+            exit 1
+          fi
+
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r "${PROJECT_NAME}.ipa" Payload
+          rm -rf Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT_NAME }}.ipa
+          path: ${{ env.PROJECT_NAME }}.ipa
+          retention-days: 30
